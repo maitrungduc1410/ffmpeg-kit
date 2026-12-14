@@ -14,6 +14,11 @@ pod 'ffmpeg-mobile-full', '~> 7.1.5'
 Replace `ffmpeg-mobile-full` with the package you need: `ffmpeg-mobile-min`, `ffmpeg-mobile-https`,
 `ffmpeg-mobile-audio`, `ffmpeg-mobile-video` or `ffmpeg-mobile-full`.
 
+With Swift Package Manager, add the repository of the package you need instead, for example
+`https://github.com/maitrungduc1410/ffmpeg-kit-spm-full`, and depend on its `FFmpegKit` product.
+The repositories are `ffmpeg-kit-spm-min`, `ffmpeg-kit-spm-https`, `ffmpeg-kit-spm-audio`,
+`ffmpeg-kit-spm-video` and `ffmpeg-kit-spm-full`.
+
 ## API
 
 1. Execute synchronous `FFmpeg` commands.

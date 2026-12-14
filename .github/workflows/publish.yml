@@ -2,8 +2,9 @@ name: publish
 
 # Manual-only release workflow. It does NOT build anything: it reuses the
 # artifacts produced by the latest successful build workflows and publishes them.
-#   * iOS: zips the xcframeworks ("ios build scripts" run) to a GitHub Release and
-#          pushes the CocoaPods podspecs to trunk.
+#   * iOS: zips the xcframeworks ("ios build scripts" run) to a GitHub Release,
+#          pushes the CocoaPods podspecs to trunk and publishes the Swift packages
+#          (ffmpeg-kit-spm-<variant> repositories).
 #   * Android: extracts the prebuilt .so from the AARs ("android build scripts" run)
 #          and publishes the 5 variants to Maven Central via the vanniktech plugin.
 on:
@@ -15,6 +16,11 @@ on:
         type: string
       publish_ios:
         description: 'Publish iOS (GitHub Release + CocoaPods trunk)'
+        required: false
+        type: boolean
+        default: true
+      publish_spm:
+        description: 'Publish the Swift packages (ffmpeg-kit-spm-<variant>) from the ios-<version> release. Works without publish_ios for a release that already exists, e.g. to add SwiftPM to an older version.'
         required: false
         type: boolean
         default: true
@@ -256,6 +262,121 @@ jobs:
             echo "::error::not published on trunk: ${failed[*]}"; exit 1
           fi
           echo "All 5 podspecs are live on CocoaPods trunk."
+
+  # ---------------------------------------------------------------------------
+  # SWIFT PACKAGE MANAGER
+  # One repository per variant (<owner>/ffmpeg-kit-spm-<variant>), because SwiftPM downloads
+  # every binary target a dependency declares, even those of products the app does not use.
+  # Each job:
+  #   1. takes ffmpeg-mobile-<variant>.zip from the ios-<version> release;
+  #   2. uploads one zip per xcframework to the same release (a binaryTarget takes one
+  #      xcframework per archive). Zips already on the release are reused as they are,
+  #      because a published package tag pins their checksums;
+  #   3. commits the generated Package.swift to the variant's repository and tags it
+  #      <version> (SwiftPM only resolves semantic version tags, not ios-<version>).
+  # The newest version goes to main; an older line (e.g. 6.0.x after 9.0.x) goes to a
+  # <major>.x branch, so main always shows the latest package.
+  # Needs the SPM_REPOS_TOKEN secret: a fine-grained PAT with Contents: Read and write on the
+  # five ffmpeg-kit-spm-* repositories. The repositories must exist (they can be empty).
+  # How to create or renew it: README.md, "Creating SPM_REPOS_TOKEN".
+  # ---------------------------------------------------------------------------
+  publish-spm:
+    name: publish swift package (${{ matrix.variant }})
+    # also runs when publish-github-release is skipped (publish_spm alone, for an existing release)
+    if: ${{ !cancelled() && inputs.publish_spm && needs.publish-github-release.result != 'failure' }}
+    needs: publish-github-release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write  # upload the per-xcframework zips to the ios release
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [ 'min', 'https', 'audio', 'video', 'full' ]
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.release_version }}
+      VARIANT: ${{ matrix.variant }}
+      RELEASE_TAG: ios-${{ inputs.release_version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: check inputs
+        env:
+          SPM_REPOS_TOKEN: ${{ secrets.SPM_REPOS_TOKEN }}
+        run: |
+          if [ -z "${SPM_REPOS_TOKEN}" ]; then
+            echo "::error::SPM_REPOS_TOKEN secret is not set"; exit 1
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release_version must be X.Y.Z for SwiftPM, got '${VERSION}'"; exit 1
+          fi
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "::error::release ${RELEASE_TAG} does not exist: enable publish_ios, or untick publish_spm for an Android-only run"; exit 1
+          fi
+
+      - name: build the swift package
+        run: |
+          gh release download "${RELEASE_TAG}" -p "ffmpeg-mobile-${VARIANT}.zip" -D source
+          # zips from an earlier run of this job; none yet is fine
+          gh release download "${RELEASE_TAG}" -p "ffmpeg-mobile-${VARIANT}-*.xcframework.zip" -D existing || mkdir -p existing
+          spm/make-package.sh "${VARIANT}" "${VERSION}" "source/ffmpeg-mobile-${VARIANT}.zip" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
+            out existing
+          cat out/package/Package.swift
+
+      - name: upload the xcframework zips to the release
+        run: |
+          if [ ! -s out/new-assets.txt ]; then
+            echo "all xcframework zips are already on ${RELEASE_TAG}"; exit 0
+          fi
+          # no --clobber: replacing a zip would break the checksum of a published tag
+          (cd out/assets && xargs gh release upload "${RELEASE_TAG}" < ../new-assets.txt)
+
+      - name: commit and tag the package repository
+        env:
+          SPM_REPOS_TOKEN: ${{ secrets.SPM_REPOS_TOKEN }}
+        run: |
+          repo="${GITHUB_REPOSITORY_OWNER}/ffmpeg-kit-spm-${VARIANT}"
+          git clone "https://x-access-token:${SPM_REPOS_TOKEN}@github.com/${repo}.git" spm-repo
+          cd spm-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Tags are immutable for SwiftPM users (Package.resolved pins the commit), so never move one.
+          if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null; then
+            if git show "${VERSION}:Package.swift" | cmp -s - ../out/package/Package.swift; then
+              echo "${repo} ${VERSION} is already published"; exit 0
+            fi
+            echo "::error::${repo} already has tag ${VERSION} with a different Package.swift"; exit 1
+          fi
+
+          latest="$(git tag -l | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+          if [ -z "${latest}" ] || [ "$(printf '%s\n%s\n' "${latest}" "${VERSION}" | sort -V | tail -n1)" = "${VERSION}" ]; then
+            branch="main"
+          else
+            branch="${VERSION%%.*}.x"
+          fi
+
+          if git ls-remote --exit-code --heads origin "${branch}" >/dev/null; then
+            git checkout -B "${branch}" "origin/${branch}"
+          elif git rev-parse -q --verify origin/main >/dev/null; then
+            git checkout -B "${branch}" origin/main
+          else
+            git checkout --orphan "${branch}"  # empty repository
+          fi
+
+          # the repository holds only generated files: replace everything
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R ../out/package/. .
+          git add -A
+          git commit -m "FFmpegKit ${VERSION} (${VARIANT})"
+          git tag "${VERSION}"
+          git push origin "HEAD:refs/heads/${branch}" "refs/tags/${VERSION}"
+          echo "published ${repo} ${VERSION} on ${branch}"
 
   # ---------------------------------------------------------------------------
   # ANDROID MAVEN CENTRAL

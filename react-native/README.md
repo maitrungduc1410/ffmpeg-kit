@@ -7,6 +7,7 @@
 - [About](#about)
 - [Usage](#usage)
   - [iOS (CocoaPods)](#ios-cocoapods)
+  - [iOS (Swift Package Manager)](#ios-swift-package-manager)
   - [Android (Gradle)](#android-gradle)
   - [React Native](#react-native)
 - [Packages](#packages)
@@ -40,6 +41,24 @@ pod 'ffmpeg-mobile-min', '~> 9.0'
 # pod 'ffmpeg-mobile-video', '~> 9.0'
 # pod 'ffmpeg-mobile-full',  '~> 9.0'
 ```
+
+### iOS (Swift Package Manager)
+
+Each package has its own repository: `ffmpeg-kit-spm-min`, `ffmpeg-kit-spm-https`, `ffmpeg-kit-spm-audio`, `ffmpeg-kit-spm-video` and `ffmpeg-kit-spm-full`. Add only one of them. In Xcode use **File → Add Package Dependencies…**, or in `Package.swift`:
+
+```swift
+dependencies: [
+  .package(url: "https://github.com/maitrungduc1410/ffmpeg-kit-spm-min", from: "9.0.0"),
+],
+targets: [
+  .target(
+    name: "MyTarget",
+    dependencies: [.product(name: "FFmpegKit", package: "ffmpeg-kit-spm-min")]
+  ),
+]
+```
+
+Then `import ffmpegkit`. The packages have the same version numbers as the pods.
 
 See [`apple/README.md`](apple/README.md) for the iOS API.
 
@@ -158,6 +177,7 @@ Run **Actions → `publish` → Run workflow** and set:
 
 - `release_version` — e.g. `6.0.6` (used for the release tags, the CocoaPods version, and the Maven version).
 - `publish_ios` / `publish_android` — toggle either platform on/off.
+- `publish_spm`: publish the Swift packages from the `ios-<version>` release. Untick it for an Android-only run. With `publish_ios` off it adds SwiftPM to a version that is already released (e.g. `6.0.6`).
 - `ios_build_run_id` / `android_build_run_id` — optional; leave blank to use the latest successful build on `main`, or pin a specific build run to publish from.
 - `source_repo` — optional; `owner/repo` to pull the prebuilt artifacts from instead of this repo (e.g. a clone repo where CI runs the long builds, so the main repo only spends quota on publishing). Requires a `CLONE_REPO_TOKEN` secret — a PAT that can read that repo's Actions (a classic PAT with `public_repo`, or a fine-grained PAT created under the source repo's owner with Actions: Read). Leave blank to use this repo.
 
@@ -165,6 +185,7 @@ What it does:
 
 - **GitHub Releases** — iOS xcframework zips on tag `ios-<version>` (consumed by CocoaPods), Android `.aar`s on tag `android-<version>` (direct-download mirror).
 - **CocoaPods** — pushes the five `ffmpeg-mobile-*` podspecs to trunk.
+- **Swift Package Manager**: uploads one zip per xcframework to `ios-<version>` and commits a generated `Package.swift` (see [`spm/`](spm/)) to each `ffmpeg-kit-spm-<variant>` repository, tagged `<version>`. The newest version goes to `main`, an older line to a `<major>.x` branch. Published tags and zips are never replaced, because SwiftPM pins their checksums.
 - **Maven Central** — publishes the five `io.github.maitrungduc1410:ffmpeg-kit-*` artifacts.
 
-Required repository secrets: `COCOAPODS_TRUNK_TOKEN` (iOS) and `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`, `GPG_SIGNING_KEY`, `GPG_SIGNING_KEY_ID`, `GPG_SIGNING_PASSWORD` (Android). Optionally `CLONE_REPO_TOKEN` when `source_repo` is used. npm needs no secret: it uses [trusted publishing](https://docs.npmjs.com/trusted-publishers), configured on npmjs.com for this repository and `publish.yml` (enable **Allow npm dist-tag** for `npm_tag_only`).
+Required repository secrets: `COCOAPODS_TRUNK_TOKEN` (iOS), `SPM_REPOS_TOKEN` (a fine-grained PAT with Contents: Read and write on the five `ffmpeg-kit-spm-*` repositories, which must exist) and `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`, `GPG_SIGNING_KEY`, `GPG_SIGNING_KEY_ID`, `GPG_SIGNING_PASSWORD` (Android). Optionally `CLONE_REPO_TOKEN` when `source_repo` is used. npm needs no secret: it uses [trusted publishing](https://docs.npmjs.com/trusted-publishers), configured on npmjs.com for this repository and `publish.yml` (enable **Allow npm dist-tag** for `npm_tag_only`).
