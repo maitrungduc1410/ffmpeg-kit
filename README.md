@@ -48,7 +48,7 @@ Each package has its own repository: `ffmpeg-kit-spm-min`, `ffmpeg-kit-spm-https
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/maitrungduc1410/ffmpeg-kit-spm-min", from: "9.0.0"),
+  .package(url: "https://github.com/maitrungduc1410/ffmpeg-kit-spm-min", from: "9.0.2"),
 ],
 targets: [
   .target(
